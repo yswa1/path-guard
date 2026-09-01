@@ -1,0 +1,3 @@
+# Runtime settings for PATH Guard.
+dedupe = true
+warn_missing = true
