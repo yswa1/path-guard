@@ -1,0 +1,105 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+SCRIPT_DIR=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)
+ROOT_DIR=$(cd -- "$SCRIPT_DIR/.." && pwd)
+# shellcheck source=../lib/path_guard.sh
+. "$ROOT_DIR/lib/path_guard.sh"
+
+usage() {
+  cat <<'EOF'
+Usage: path-guard [--config FILE] [--print] [--check] [--quiet]
+
+Report PATH issues, print the deduplicated PATH, or fail when missing
+directories or duplicate entries are found.
+EOF
+}
+
+config_bool() {
+  local key=$1 file=$2 fallback=$3
+  local value
+  value=$(awk -v key="$key" '
+    /^[[:space:]]*#/ { next }
+    {
+      line=$0
+      sub(/#.*/, "", line)
+      split(line, parts, "=")
+      name=parts[1]
+      gsub(/[[:space:]]/, "", name)
+      if (name != key) next
+      val=parts[2]
+      gsub(/[[:space:]]/, "", val)
+      print val
+      exit
+    }
+  ' "$file")
+  case ${value:-} in
+    true|false) printf '%s\n' "$value" ;;
+    *) printf '%s\n' "$fallback" ;;
+  esac
+}
+
+main() {
+  local config=$ROOT_DIR/config/path_guard.toml
+  local print_only=0 check=0 quiet=0
+  local dedupe warn_missing current cleaned raw_count clean_count missing entry
+
+  while (($#)); do
+    case $1 in
+      --config)
+        [[ $# -ge 2 ]] || { usage >&2; return 2; }
+        config=$2
+        shift 2
+        ;;
+      --print) print_only=1; shift ;;
+      --check) check=1; shift ;;
+      --quiet) quiet=1; shift ;;
+      --help|-h) usage; return 0 ;;
+      *) printf 'path-guard: unknown option: %s\n' "$1" >&2; usage >&2; return 2 ;;
+    esac
+  done
+
+  [[ -r $config ]] || { printf 'path-guard: cannot read config: %s\n' "$config" >&2; return 2; }
+
+  dedupe=$(config_bool dedupe "$config" true)
+  warn_missing=$(config_bool warn_missing "$config" true)
+  current=${PATH-}
+  cleaned=$current
+  if [[ $dedupe == true ]]; then
+    cleaned=$(path_guard_clean_path "$current")
+  fi
+
+  if [[ $print_only -eq 1 ]]; then
+    printf '%s\n' "$cleaned"
+    return 0
+  fi
+
+  raw_count=$(path_guard_raw_count "$current")
+  clean_count=$(path_guard_raw_count "$cleaned")
+  missing=$(path_guard_missing_dirs "$cleaned")
+
+  if [[ $warn_missing == true && -n $missing ]]; then
+    while IFS= read -r entry; do
+      printf 'path-guard: missing directory: %s\n' "$entry" >&2
+    done <<< "$missing"
+  fi
+
+  if [[ $quiet -eq 0 ]]; then
+    printf 'entries: %s raw, %s unique\n' "$raw_count" "$clean_count"
+    printf 'duplicates: %s\n' "$((raw_count - clean_count))"
+    if [[ -n $missing ]]; then
+      printf 'missing: %s\n' "$(printf '%s\n' "$missing" | wc -l | tr -d ' ')"
+    else
+      printf 'missing: 0\n'
+    fi
+  fi
+
+  if [[ $check -eq 1 ]]; then
+    if [[ $raw_count -ne $clean_count || -n $missing ]]; then
+      return 1
+    fi
+  fi
+  return 0
+}
+
+main "$@"
